@@ -3,6 +3,9 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2025-04-01",
   "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
   "routes": [
     {
       "pattern": "mcp.declassification-engine.org",
@@ -13,6 +16,14 @@
     {
       "binding": "VECTOR_SEARCH",
       "service": "vector-search-worker"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "USAGE_DB",
+      "database_name": "history-lab-mcp-usage",
+      "database_id": "REPLACE_BEFORE_DEPLOY",
+      "migrations_dir": "migrations"
     }
   ]
 }
