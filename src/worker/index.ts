@@ -11,6 +11,8 @@ interface Env {
   USAGE_DB?: UsageDb
   TELEMETRY_SALT?: string
   LOG_QUERY_TEXT?: string
+  /** Set to "off" to hide the tools that need the Corpus API (api.foiarchive.org). */
+  CORPUS_TOOLS?: string
 }
 
 interface ExecutionContext {
@@ -81,7 +83,7 @@ export default {
         vectorFetch: env.VECTOR_SEARCH.fetch.bind(env.VECTOR_SEARCH),
       })
 
-      const server = createServer(config, recorder?.hooks)
+      const server = createServer(config, recorder?.hooks, { corpusTools: env.CORPUS_TOOLS !== 'off' })
       const transport = new WebStandardStreamableHTTPServerTransport({
         sessionIdGenerator: undefined, // stateless
       })

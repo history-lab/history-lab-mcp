@@ -68,7 +68,11 @@ A `tools/call` that the MCP SDK rejects before the tool handler runs (unknown to
    npx wrangler deploy
    ```
 
-To store search text as well (off by default), add `"vars": { "LOG_QUERY_TEXT": "true" }` to `wrangler.jsonc`.
+Search text is stored in production since 2026-12-12 (`LOG_QUERY_TEXT` is `"true"` in `wrangler.jsonc`, by the owner's decision). Remove the var or set it to `"false"` to stop.
+
+## Corpus tools switch
+
+`CORPUS_TOOLS` in `wrangler.jsonc` controls the 7 tools that need the Corpus API at `api.foiarchive.org` (corpus_search, frus_search, list_corpora, entity_lookup, entity_documents, browse_topics, archive_stats). With `"off"` they are not offered, and `get_document` accepts only `r2_key`. Set it to `"on"` and redeploy when the API is back.
 
 ### Local development
 

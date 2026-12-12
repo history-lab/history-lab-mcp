@@ -36,11 +36,28 @@ export interface ServerHooks {
   onToolCall?: (info: ToolCallInfo) => void
 }
 
+export interface ServerOptions {
+  /**
+   * Set to false while the Corpus API (api.foiarchive.org) is down. The tools that
+   * depend on it are then not offered, so clients see only tools that work.
+   * vector_search and get_document by r2_key use the vector service and stay on.
+   */
+  corpusTools?: boolean
+}
+
+const CORPUS_TOOLS = new Set([
+  'corpus_search', 'frus_search', 'list_corpora', 'entity_lookup',
+  'entity_documents', 'browse_topics', 'archive_stats',
+])
+
+const CORPUS_OFF_MESSAGE = 'Lookup by doc_id is temporarily unavailable. Use vector_search, then get_document with the r2_key from a result.'
+
 function resultText(result: CallToolResult): string {
   return result.content.map(c => (c.type === 'text' ? c.text : '')).join('')
 }
 
-export function createServer(config: HistoryLabConfig, hooks?: ServerHooks): McpServer {
+export function createServer(config: HistoryLabConfig, hooks?: ServerHooks, options?: ServerOptions): McpServer {
+  const corpusTools = options?.corpusTools !== false
   const search = new HistoryLabSearch(config)
 
   const server = new McpServer({
@@ -55,6 +72,7 @@ export function createServer(config: HistoryLabConfig, hooks?: ServerHooks): Mcp
     schema: Args,
     handler: (args: ShapeOutput<Args>) => Promise<CallToolResult>,
   ) => {
+    if (!corpusTools && CORPUS_TOOLS.has(name)) return
     const onToolCall = hooks?.onToolCall
     const observed = async (args: ShapeOutput<Args>): Promise<CallToolResult> => {
       const start = Date.now()
@@ -208,7 +226,9 @@ SLOW QUERY WARNINGS:
   // ==========================================
   tool(
     'get_document',
-    'Fetch the full text and metadata of a specific document by its doc_id. Optionally enrich with entities and topics. For vector search results, use the r2_key parameter instead.',
+    corpusTools
+      ? 'Fetch the full text and metadata of a specific document by its doc_id. Optionally enrich with entities and topics. For vector search results, use the r2_key parameter instead.'
+      : 'Fetch the full text of a document from a vector_search result. Pass the r2_key shown in that result. Lookup by doc_id is temporarily unavailable.',
     {
       doc_id: z.string().optional().describe('Document ID (e.g. "CIA-RDP79T00429A001400010019-1")'),
       r2_key: z.string().optional().describe('R2 storage key from vector search results (for fetching via vector API)'),
@@ -221,6 +241,7 @@ SLOW QUERY WARNINGS:
           return text(formatDocument(doc))
         }
         if (args.doc_id) {
+          if (!corpusTools) return errorResult(CORPUS_OFF_MESSAGE)
           const doc = await search.corpusGetDocument(args.doc_id, { enriched: args.enriched })
           if (args.enriched && 'entities' in doc) {
             return text(formatEnrichedDocument(doc))
