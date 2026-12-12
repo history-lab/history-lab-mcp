@@ -1,4 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { ToolCallback } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { ZodRawShapeCompat, ShapeOutput } from '@modelcontextprotocol/sdk/server/zod-compat.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import type { HistoryLabConfig } from '../core/config.js'
 import { HistoryLabSearch } from '../core/search.js'
@@ -19,7 +22,42 @@ function errorResult(message: string) {
   return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true }
 }
 
-export function createServer(config: HistoryLabConfig): McpServer {
+/** Outcome of one tool handler run, reported to ServerHooks.onToolCall. */
+export interface ToolCallInfo {
+  tool: string
+  args: Record<string, unknown>
+  ok: boolean
+  error: string | null
+  durationMs: number
+  resultChars: number
+}
+
+export interface ServerHooks {
+  onToolCall?: (info: ToolCallInfo) => void
+}
+
+export interface ServerOptions {
+  /**
+   * Set to false while the Corpus API (api.foiarchive.org) is down. The tools that
+   * depend on it are then not offered, so clients see only tools that work.
+   * vector_search and get_document by r2_key use the vector service and stay on.
+   */
+  corpusTools?: boolean
+}
+
+const CORPUS_TOOLS = new Set([
+  'corpus_search', 'frus_search', 'list_corpora', 'entity_lookup',
+  'entity_documents', 'browse_topics', 'archive_stats',
+])
+
+const CORPUS_OFF_MESSAGE = 'Lookup by doc_id is temporarily unavailable. Use vector_search, then get_document with the r2_key from a result.'
+
+function resultText(result: CallToolResult): string {
+  return result.content.map(c => (c.type === 'text' ? c.text : '')).join('')
+}
+
+export function createServer(config: HistoryLabConfig, hooks?: ServerHooks, options?: ServerOptions): McpServer {
+  const corpusTools = options?.corpusTools !== false
   const search = new HistoryLabSearch(config)
 
   const server = new McpServer({
@@ -27,10 +65,52 @@ export function createServer(config: HistoryLabConfig): McpServer {
     version: '0.1.0',
   })
 
+  // Registers a tool and, when hooks.onToolCall is set, reports each handler run to it.
+  const tool = <Args extends ZodRawShapeCompat>(
+    name: string,
+    description: string,
+    schema: Args,
+    handler: (args: ShapeOutput<Args>) => Promise<CallToolResult>,
+  ) => {
+    if (!corpusTools && CORPUS_TOOLS.has(name)) return
+    const onToolCall = hooks?.onToolCall
+    const observed = async (args: ShapeOutput<Args>): Promise<CallToolResult> => {
+      const start = Date.now()
+      let result: CallToolResult | undefined
+      let thrown: unknown
+      try {
+        result = await handler(args)
+        return result
+      } catch (e) {
+        thrown = e
+        throw e
+      } finally {
+        try {
+          const text = result ? resultText(result) : ''
+          const ok = result !== undefined && !result.isError
+          onToolCall?.({
+            tool: name,
+            args: (args ?? {}) as Record<string, unknown>,
+            ok,
+            error: ok ? null : result ? text.replace(/^Error: /, '') : String((thrown as Error)?.message ?? thrown),
+            durationMs: Date.now() - start,
+            resultChars: text.length,
+          })
+        } catch {
+          // A hook failure must never change the tool result
+        }
+      }
+    }
+    // ToolCallback<Args> is a conditional type that TS cannot resolve for a generic Args,
+    // so the callback is cast; the 9 call sites below are still checked against their schemas.
+    const cb = onToolCall ? observed : handler
+    return server.tool(name, description, schema, cb as unknown as ToolCallback<Args>)
+  }
+
   // ==========================================
   // vector_search
   // ==========================================
-  server.tool(
+  tool(
     'vector_search',
     'Semantic search across ~5M declassified historical documents using natural language. Returns ranked document chunks with relevance scores. Best for finding documents about a concept or topic.',
     {
@@ -57,7 +137,7 @@ export function createServer(config: HistoryLabConfig): McpServer {
   // ==========================================
   // corpus_search
   // ==========================================
-  server.tool(
+  tool(
     'corpus_search',
     `Full-text search across ~5M declassified documents in the FOI Archive. Searches document bodies using PostgreSQL full-text search. Supports filtering by corpus, classification, date range, and title. Use frus_search for FRUS-specific fields (sender/recipient/location).
 
@@ -102,7 +182,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // frus_search
   // ==========================================
-  server.tool(
+  tool(
     'frus_search',
     `Search the Foreign Relations of the United States (FRUS) collection. 312K documents spanning 1620-1989. Includes sender/recipient, location, chapter info, and AI-generated summaries. Use this instead of corpus_search when you need diplomatic metadata.
 
@@ -144,9 +224,11 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // get_document
   // ==========================================
-  server.tool(
+  tool(
     'get_document',
-    'Fetch the full text and metadata of a specific document by its doc_id. Optionally enrich with entities and topics. For vector search results, use the r2_key parameter instead.',
+    corpusTools
+      ? 'Fetch the full text and metadata of a specific document by its doc_id. Optionally enrich with entities and topics. For vector search results, use the r2_key parameter instead.'
+      : 'Fetch the full text of a document from a vector_search result. Pass the r2_key shown in that result. Lookup by doc_id is temporarily unavailable.',
     {
       doc_id: z.string().optional().describe('Document ID (e.g. "CIA-RDP79T00429A001400010019-1")'),
       r2_key: z.string().optional().describe('R2 storage key from vector search results (for fetching via vector API)'),
@@ -159,6 +241,7 @@ SLOW QUERY WARNINGS:
           return text(formatDocument(doc))
         }
         if (args.doc_id) {
+          if (!corpusTools) return errorResult(CORPUS_OFF_MESSAGE)
           const doc = await search.corpusGetDocument(args.doc_id, { enriched: args.enriched })
           if (args.enriched && 'entities' in doc) {
             return text(formatEnrichedDocument(doc))
@@ -175,7 +258,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // list_corpora
   // ==========================================
-  server.tool(
+  tool(
     'list_corpora',
     'List all available document collections with statistics (document count, page count, word count, date range). Use this to discover what corpora are available.',
     {},
@@ -192,7 +275,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // entity_lookup
   // ==========================================
-  server.tool(
+  tool(
     'entity_lookup',
     'Find named entities (people, places, organizations) by name. Returns entity IDs, Wikidata links, and document counts. Use entity_documents to get documents for a specific entity.',
     {
@@ -217,7 +300,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // entity_documents
   // ==========================================
-  server.tool(
+  tool(
     'entity_documents',
     'Get documents associated with a specific entity. Use entity_lookup first to find the entity_id.',
     {
@@ -241,7 +324,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // browse_topics
   // ==========================================
-  server.tool(
+  tool(
     'browse_topics',
     'Explore topic models for a given corpus. Lists topics (keyword clusters) or gets top documents for a specific topic. Each corpus has its own topic model.',
     {
@@ -266,7 +349,7 @@ SLOW QUERY WARNINGS:
   // ==========================================
   // archive_stats
   // ==========================================
-  server.tool(
+  tool(
     'archive_stats',
     'Get aggregate statistics about the FOI Archive: total documents/pages/words, decade breakdowns, and classification levels.',
     {

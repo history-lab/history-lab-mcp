@@ -26,7 +26,8 @@
     "build": "tsc",
     "prepublishOnly": "npm run build",
     "dev:mcp": "tsx bin/mcp.ts",
-    "dev:cli": "tsx bin/cli.ts"
+    "dev:cli": "tsx bin/cli.ts",
+    "test": "tsx --test test/*.test.ts"
   },
   "keywords": [
     "history",
@@ -56,6 +57,7 @@
     "@modelcontextprotocol/sdk": "^1.0.0",
     "@types/node": "^22.0.0",
     "tsx": "^4.0.0",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "wrangler": "^4.173.1"
   }
 }

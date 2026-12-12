@@ -3,6 +3,16 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2025-04-01",
   "compatibility_flags": ["nodejs_compat"],
+  // CORPUS_TOOLS "off" hides the 7 tools that need api.foiarchive.org (down since at least 2026-12-11).
+  // Set it to "on" and redeploy when that API is back.
+  // LOG_QUERY_TEXT "true" stores search text in the usage table (owner decision, 2026-12-12).
+  "vars": {
+    "CORPUS_TOOLS": "off",
+    "LOG_QUERY_TEXT": "true"
+  },
+  "observability": {
+    "enabled": true
+  },
   "routes": [
     {
       "pattern": "mcp.declassification-engine.org",
@@ -13,6 +23,14 @@
     {
       "binding": "VECTOR_SEARCH",
       "service": "vector-search-worker"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "USAGE_DB",
+      "database_name": "history-lab-mcp-usage",
+      "database_id": "fc7db1e2-25df-495a-9bfa-ce43452953ac",
+      "migrations_dir": "migrations"
     }
   ]
 }

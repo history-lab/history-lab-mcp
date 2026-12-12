@@ -89,6 +89,12 @@ curl -s -X POST https://mcp.declassification-engine.org/mcp \
 
 Each tool ships with detailed descriptions and performance hints embedded in its schema — your AI client will see warnings like "always provide a corpus filter for fast results" and adjust queries accordingly.
 
+> **Status, December 2026:** the hosted server currently offers `vector_search` and `get_document` (by `r2_key`) only. The other tools depend on the Corpus API, which is down, and return when it is back.
+
+### Usage logging
+
+The hosted server at `mcp.declassification-engine.org` records each request: the tool called, the search text, whether it succeeded, how long it took, the client name, the country, and a salted hash of the network address. It does not store the address itself. History Lab uses these records to report on use of the archive and to find faults. Details: [docs/TELEMETRY.md](docs/TELEMETRY.md). A server you host yourself records nothing unless you set up the database.
+
 ### Example prompts
 
 Once connected, try asking your AI assistant:
