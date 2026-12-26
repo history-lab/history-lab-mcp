@@ -53,6 +53,11 @@ const MAX_KEPT_STRING = 64
 const MAX_ERROR = 200
 const MAX_USER_AGENT = 150
 const MAX_QUERY_TEXT = 500
+// Clients choose these values, and the server is public, so every stored field has a limit
+const MAX_LABEL = 100
+const MAX_ARGS_META = 1000
+/** Most rows one POST can write. Further messages in the batch are served but not recorded. */
+export const MAX_ROWS_PER_REQUEST = 50
 const MAX_WAIT_MS = 25_000
 
 // Error text for a tools/call whose handler never ran. The SDK rejects unknown tools and
@@ -82,7 +87,8 @@ function str(value: unknown): string | null {
 /**
  * JSON of tool arguments with free text removed. `query`, `name`, `title` and any string
  * longer than 64 chars are replaced by `<key>_len` (and `<key>_count` for string arrays).
- * Returns null when there are no arguments.
+ * Returns null when there are no arguments. If the result is over MAX_ARGS_META chars, only
+ * its size is kept, as `args_meta_len`, so the column always holds valid JSON.
  */
 export function sanitizeArgs(args: unknown): string | null {
   if (!isRecord(args)) return null
@@ -109,7 +115,9 @@ export function sanitizeArgs(args: unknown): string | null {
       out[`${key}_len`] = JSON.stringify(value)?.length ?? 0
     }
   }
-  return Object.keys(out).length > 0 ? JSON.stringify(out) : null
+  if (Object.keys(out).length === 0) return null
+  const json = JSON.stringify(out)
+  return json.length > MAX_ARGS_META ? JSON.stringify({ args_meta_len: json.length }) : json
 }
 
 function queryText(args: unknown): string | null {
@@ -123,7 +131,7 @@ function queryText(args: unknown): string | null {
 /**
  * Rows for a parsed POST body (one message or a batch). Messages without a `method`
  * (JSON-RPC responses) are skipped. Each tools/call is matched by tool name to the
- * first unused entry in toolCalls.
+ * first unused entry in toolCalls. Stops after MAX_ROWS_PER_REQUEST rows.
  */
 export function buildRows(body: unknown, meta: RequestMeta, toolCalls: ToolCallInfo[]): EventRow[] {
   const messages = Array.isArray(body) ? body : [body]
@@ -131,13 +139,14 @@ export function buildRows(body: unknown, meta: RequestMeta, toolCalls: ToolCallI
   const rows: EventRow[] = []
 
   for (const message of messages) {
+    if (rows.length >= MAX_ROWS_PER_REQUEST) break
     if (!isRecord(message) || typeof message.method !== 'string') continue
     const params = isRecord(message.params) ? message.params : {}
 
     const row: EventRow = {
       ts: meta.ts,
       day: meta.ts.slice(0, 10),
-      rpc_method: message.method,
+      rpc_method: message.method.slice(0, MAX_LABEL),
       tool: null,
       ok: null,
       error: null,
@@ -145,7 +154,7 @@ export function buildRows(body: unknown, meta: RequestMeta, toolCalls: ToolCallI
       result_chars: null,
       client_name: null,
       client_version: null,
-      protocol_version: meta.protocolHeader,
+      protocol_version: cap(meta.protocolHeader, MAX_LABEL),
       user_agent: cap(meta.userAgent, MAX_USER_AGENT),
       country: meta.country,
       ip_hash: meta.ipHash,
@@ -155,17 +164,18 @@ export function buildRows(body: unknown, meta: RequestMeta, toolCalls: ToolCallI
 
     if (message.method === 'initialize') {
       const clientInfo = isRecord(params.clientInfo) ? params.clientInfo : {}
-      row.client_name = str(clientInfo.name)
-      row.client_version = str(clientInfo.version)
-      row.protocol_version = str(params.protocolVersion) ?? meta.protocolHeader
+      row.client_name = cap(str(clientInfo.name), MAX_LABEL)
+      row.client_version = cap(str(clientInfo.version), MAX_LABEL)
+      row.protocol_version = cap(str(params.protocolVersion) ?? meta.protocolHeader, MAX_LABEL)
     }
 
     if (message.method === 'tools/call') {
-      row.tool = str(params.name)
+      const toolName = str(params.name)
+      row.tool = cap(toolName, MAX_LABEL)
       row.args_meta = sanitizeArgs(params.arguments)
       if (meta.logQueryText) row.query_text = queryText(params.arguments)
 
-      const index = unused.findIndex(call => call.tool === row.tool)
+      const index = unused.findIndex(call => call.tool === toolName)
       if (index >= 0) {
         const call = unused.splice(index, 1)[0]
         row.ok = call.ok ? 1 : 0
