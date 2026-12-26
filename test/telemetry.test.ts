@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { sanitizeArgs, buildRows, hashIp, REJECTED_BEFORE_HANDLER } from '../src/worker/telemetry.js'
+import { sanitizeArgs, buildRows, hashIp, MAX_ROWS_PER_REQUEST, REJECTED_BEFORE_HANDLER } from '../src/worker/telemetry.js'
 import type { RequestMeta } from '../src/worker/telemetry.js'
 import type { ToolCallInfo } from '../src/mcp/server.js'
 
@@ -66,6 +66,17 @@ test('sanitizeArgs returns null for empty or missing arguments', () => {
 
 test('sanitizeArgs keeps only the size of nested objects', () => {
   assert.deepEqual(JSON.parse(sanitizeArgs({ filter: { q: 'secret text' } })!), { filter_len: 19 })
+})
+
+test('sanitizeArgs keeps only the size when the result is too long', () => {
+  const manyKeys = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`key${i}`, i]))
+  const longKey = { ['k'.repeat(5000)]: 1 }
+  const longList = { ids: Array.from({ length: 500 }, () => 'short') }
+  for (const args of [manyKeys, longKey, longList]) {
+    const out = sanitizeArgs(args)!
+    assert.ok(out.length <= 1000)
+    assert.deepEqual(JSON.parse(out), { args_meta_len: JSON.stringify(args).length })
+  }
 })
 
 // ---------- buildRows ----------
@@ -152,6 +163,30 @@ test('buildRows: a batch gives one row per message and matches calls by tool nam
   assert.equal(rows[2].tool, 'list_corpora')
   assert.equal(rows[2].duration_ms, 5)
   assert.equal(rows[3].ok, null)
+})
+
+test('buildRows: values chosen by the client are cut to 100 chars', () => {
+  const long = 'z'.repeat(5000)
+  const [init, tool, other] = buildRows(
+    [
+      { method: 'initialize', params: { protocolVersion: long, clientInfo: { name: long, version: long } } },
+      { method: 'tools/call', params: { name: long } },
+      { method: long },
+    ],
+    { ...meta, protocolHeader: long },
+    [],
+  )
+  const kept = [
+    init.client_name, init.client_version, init.protocol_version,
+    tool.tool, tool.protocol_version, other.rpc_method,
+  ]
+  for (const value of kept) assert.equal(value, 'z'.repeat(100))
+})
+
+test('buildRows: one request writes at most MAX_ROWS_PER_REQUEST rows', () => {
+  const batch = Array.from({ length: MAX_ROWS_PER_REQUEST + 10 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'ping' }))
+  assert.equal(buildRows(batch, meta, []).length, MAX_ROWS_PER_REQUEST)
+  assert.equal(buildRows(batch.slice(0, MAX_ROWS_PER_REQUEST), meta, []).length, MAX_ROWS_PER_REQUEST)
 })
 
 test('buildRows: non-message bodies give no rows', () => {

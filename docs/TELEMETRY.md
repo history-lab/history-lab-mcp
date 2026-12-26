@@ -11,7 +11,7 @@ Telemetry is optional and best effort:
 
 ## What is recorded
 
-Table `mcp_events`, one row per JSON-RPC message in a `POST /mcp` body (a batch gives one row per message):
+Table `mcp_events`, one row per JSON-RPC message in a `POST /mcp` body (a batch gives one row per message, up to 50 rows; later messages in the batch are served but not recorded):
 
 | Column | Meaning |
 |---|---|
@@ -27,24 +27,33 @@ Table `mcp_events`, one row per JSON-RPC message in a `POST /mcp` body (a batch 
 | `user_agent` | First 150 characters of the `User-Agent` header |
 | `country` | Two-letter country code from Cloudflare (`request.cf.country`) |
 | `ip_hash` | First 16 hex characters of HMAC-SHA256 of the client IP, keyed with `TELEMETRY_SALT`. NULL when the salt is not set |
-| `args_meta` | Tool arguments with free text removed (see below) |
-| `query_text` | The tool's `query` argument. Only when `LOG_QUERY_TEXT` is `"true"`; NULL otherwise |
+| `args_meta` | Tool arguments, with search text and long strings removed (see below) |
+| `query_text` | The tool's `query` argument. Only when `LOG_QUERY_TEXT` is `"true"`; NULL otherwise. First 500 characters |
 
-`args_meta` keeps structured arguments such as `corpus`, `limit`, dates, `classification`, `fts_mode` and document ids. It removes the free-text fields `query`, `name` and `title`, and any string longer than 64 characters, and stores only their length. Example: `{"query_len":31,"corpus":"cia","limit":10}`. A query given as an array of strings becomes `query_len` (total characters) and `query_count`.
+`rpc_method`, `tool`, `client_name`, `client_version` and `protocol_version` are cut to 100 characters.
+
+`args_meta` keeps structured arguments such as `corpus`, `limit`, dates, `classification`, `fts_mode` and document ids. It removes the free-text fields `query`, `name` and `title`, and any string longer than 64 characters, and stores only their length. Other short strings are stored as typed. That includes the `from`, `to` and `location` filters of `frus_search`, which can hold names of people and places. Example: `{"query_len":31,"corpus":"cia","limit":10}`. A query given as an array of strings becomes `query_len` (total characters) and `query_count`. If the result is longer than 1,000 characters, only its size is stored, as `{"args_meta_len":N}`.
 
 A `tools/call` that the MCP SDK rejects before the tool handler runs (unknown tool name, or arguments that fail the tool's schema) is recorded with `ok = 0` and the error `Rejected before the tool handler ran (unknown tool or invalid arguments)`.
+
+## Search text
+
+The hosted server stores search text. `LOG_QUERY_TEXT` has been `"true"` in `wrangler.jsonc` since 2026-12-12, by the owner's decision. To stop, set it to `"false"` or remove it, then redeploy.
+
+The code itself stores no search text unless that variable is `"true"`. If you host your own server from this repo, `wrangler.jsonc` turns it on, so decide first whether you want it.
 
 ## What is not recorded
 
 - No raw IP address. Only the salted hash is stored, and only when `TELEMETRY_SALT` is set.
-- No search text by default. `query_text` stays NULL unless `LOG_QUERY_TEXT` is set to `"true"`. Turning it on is a privacy decision; do not turn it on without deciding who may read the table and how long rows are kept.
 - No tool results and no document text.
 - No `GET`, `DELETE` or `OPTIONS` requests. `GET /mcp` and `DELETE /mcp` get a 405 and no row; Workers Logs (`observability` in `wrangler.jsonc`) still shows them.
 - No requests that the MCP transport rejects (HTTP 4xx, for example a body that is not valid JSON or a missing `Accept` header), and no requests that fail client auth.
 
 ## Setup
 
-1. Create the database and copy its id into `wrangler.jsonc` (replace `REPLACE_BEFORE_DEPLOY` in `d1_databases`):
+The hosted server is already set up. To set up your own:
+
+1. Create the database and put its id in `wrangler.jsonc`, as `database_id` under `d1_databases`. The id there now belongs to the hosted server:
 
    ```bash
    npx wrangler d1 create history-lab-mcp-usage
@@ -67,8 +76,6 @@ A `tools/call` that the MCP SDK rejects before the tool handler runs (unknown to
    ```bash
    npx wrangler deploy
    ```
-
-Search text is stored in production since 2026-12-12 (`LOG_QUERY_TEXT` is `"true"` in `wrangler.jsonc`, by the owner's decision). Remove the var or set it to `"false"` to stop.
 
 ## Corpus tools switch
 
