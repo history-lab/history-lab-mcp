@@ -30,6 +30,8 @@ export function formatVectorResults(results: VectorSearchResult[]): string {
 
     if (r.fileInfo.r2Key) {
       lines.push(`Document key: \`${r.fileInfo.r2Key}\`\n`)
+    } else {
+      lines.push('Document key: missing from this response. Repeat the search later to get it.\n')
     }
   }
 
