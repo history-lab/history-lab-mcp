@@ -190,7 +190,8 @@ interface RawVectorDoc {
   document_id: string
   best_score: number
   chunks: RawVectorChunk[]
-  file_info: RawVectorFileInfo
+  /** Now and then the API leaves this out. The same search can return it again later. */
+  file_info?: RawVectorFileInfo
 }
 
 interface RawVectorChunk {
@@ -239,12 +240,32 @@ function normalizeVectorResult(raw: RawVectorDoc): VectorSearchResult {
       text: c.text,
       score: c.score,
     })),
-    fileInfo: {
-      id: raw.file_info.id,
-      name: raw.file_info.name,
-      size: raw.file_info.size,
-      r2Key: raw.file_info.r2Key ?? '',
-      metadata: raw.file_info.metadata ?? {},
+    fileInfo: raw.file_info
+      ? {
+          id: raw.file_info.id,
+          name: raw.file_info.name,
+          size: raw.file_info.size,
+          r2Key: raw.file_info.r2Key ?? '',
+          metadata: raw.file_info.metadata ?? {},
+        }
+      : fileInfoFromChunks(raw),
+  }
+}
+
+/** Stand-in for a missing file_info: the doc id and date come from the matching chunk. */
+function fileInfoFromChunks(raw: RawVectorDoc): VectorFileInfo {
+  const meta = raw.chunks[0]?.metadata ?? {}
+  const docId = typeof meta.doc_id === 'string' ? meta.doc_id : undefined
+  const ymd = /^(\d{4})(\d{2})(\d{2})$/.exec(String(meta.authored_year_month_day ?? ''))
+
+  return {
+    id: raw.document_id,
+    name: docId ?? raw.document_id,
+    size: 0,
+    r2Key: '',
+    metadata: {
+      ...(docId && { doc_id: docId }),
+      ...(ymd && { date: `${ymd[1]}-${ymd[2]}-${ymd[3]}` }),
     },
   }
 }
